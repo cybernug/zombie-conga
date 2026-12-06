@@ -229,9 +229,18 @@ const TYPES = {
   dog:     { name: 'Dog',       r: 17, pitch: 1.6, shy: true,  count: 4,  emoji: '🐶' },
   chicken: { name: 'Chicken',   r: 12, pitch: 2.4, shy: true,  count: 5,  emoji: '🐔' },
   jogger:  { name: 'Jogger',    r: 20, pitch: 1.15, shy: true, count: 2,  emoji: '🏃' },
-  mailman: { name: 'Mail Carrier', r: 20, pitch: 0.9, shy: true, count: 1, emoji: '📬' },
+  mailman: { name: 'Mail', r: 20, pitch: 0.9, shy: true, count: 1, emoji: '📬' },
   whale:   { name: 'Whale',     r: 46, pitch: 0.3, shy: false, count: 1,  emoji: '🐳', rare: true },
+  pig:     { name: 'Pig',       r: 22, pitch: 0.8, shy: true,  count: 3,  emoji: '🐷', night: 2 },
+  dino:    { name: 'Dino',  r: 34, pitch: 0.4, shy: false, count: 2,  emoji: '🦖', night: 2 },
+  robot:   { name: 'Robot',     r: 22, pitch: 1.5, shy: false, count: 3,  emoji: '🤖', night: 3 },
+  alien:   { name: 'Alien',     r: 20, pitch: 2.1, shy: true,  count: 3,  emoji: '👽', night: 4 },
 };
+const PARTY_SECONDS = 7;
+// Parade size needed for each zombie level (level 1 = 0, 2 = 8, 3 = 18, 4 = 30 ...)
+const levelFor = n => { let L = 1; while (n >= (L + 1) * (L + 6) - 6) L++; return L; };
+const nextLevelAt = L => (L + 1) * (L + 6) - 6;
+const hatTier = L => L >= 7 ? 3 : L >= 5 ? 2 : L >= 3 ? 1 : 0;
 const TYPE_ORDER = Object.keys(TYPES);
 const SKIN = [ { body: '#7ed957', dark: '#4f9a2f', hat: '#ff4fa3' }, { body: '#5fd6c8', dark: '#2f9a8e', hat: '#ffb703' } ];
 
@@ -305,11 +314,13 @@ class Game {
     this.rng = makeRng((Date.now() ^ 0x9e3779b9) >>> 0);
     this.players = []; this.creatures = []; this.obstacles = []; this.sprinklers = []; this.trees = []; this.houses = []; this.lamps = [];
     this.particles = new Particles(); this.bubbles = []; this.floaters = [];
-    this.time = 0; this.left = LEVEL_SECONDS; this.recruited = new Set(); this.recruitCount = 0; this.phase = 'play'; // play | finale
+    this.time = 0; this.left = LEVEL_SECONDS; this.recruited = new Set(); this.recruitCount = 0; this.phase = 'play'; // play | party
+    this.night = 1; this.level = 1; this.nightCount = 0; this.nightTotal = 0; this.partyT = 0;
     this.cam = { x: WORLD.w / 2, y: WORLD.h / 2, zoom: 1, shake: 0 }; this.zoomOut = 0; this.milestone = 0; this.roosterDone = false;
     this.finaleT = 0; this.fireworkT = 0; this.stars = 0; this.hiFiveCd = 0; this.whaleShown = false;
-    this.buildTown(); this.spawnCreatures();
+    this.buildTown();
     for (let i = 0; i < numPlayers; i++) this.players.push(new Player(i, WORLD.w / 2 - 60 + i * 120, WORLD.h / 2 + 260));
+    this.spawnCreatures();
     Save.data.playsTotal++; Save.write();
   }
   buildTown() {
@@ -341,18 +352,28 @@ class Game {
   onRoad(x, y, pad = 0) { return this.roads.some(rd => x > rd.x - pad && x < rd.x + rd.w + pad && y > rd.y - pad && y < rd.y + rd.h + pad); }
   blocked(x, y, pad = 0) { return this.obstacles.some(o => x > o.x - pad && x < o.x + o.w + pad && y > o.y - pad && y < o.y + o.h + pad); }
   spawnCreatures() {
-    const r = this.rng;
+    const r = this.rng, night = this.night;
+    // a few leftover sleepers stay for the next night; the rest went home (puff), and the uncaught whale resurfaces
+    const keep = []; let left = 0;
+    for (const c of this.creatures) { if (c.state === 'inline') { keep.push(c); continue; } if (c.type !== 'whale' && left < 8) { keep.push(c); left++; continue; } this.particles.burst(c.x, c.y - 10, 6, { color: ['#fff', '#9bf6ff'], speed: 90 }); }
+    this.creatures = keep;
+    let added = 0;
     for (const type of TYPE_ORDER) {
-      const T = TYPES[type];
-      for (let i = 0; i < T.count; i++) {
+      const T = TYPES[type]; if ((T.night || 1) > night) continue;
+      const count = type === 'whale' ? 1 : T.count + (night >= 3 && !T.rare ? 1 : 0);
+      for (let i = 0; i < count; i++) {
         if (type === 'whale') { this.creatures.push(new Creature('whale', this.fountain.x, this.fountain.y, r)); continue; }
         let x, y, tries = 0;
         do { x = r.range(60, WORLD.w - 60); y = r.range(60, WORLD.h - 60); tries++; }
-        while (tries < 60 && (this.blocked(x, y, T.r + 14) || dist(x, y, WORLD.w / 2, WORLD.h / 2 + 260) < 180 || dist(x, y, this.fountain.x, this.fountain.y) < 160 + T.r || this.creatures.some(c => dist(c.x, c.y, x, y) < 70)));
-        this.creatures.push(new Creature(type, x, y, r));
+        while (tries < 60 && (this.blocked(x, y, T.r + 14) || this.players.some(p => dist(x, y, p.x, p.y) < 200) || dist(x, y, this.fountain.x, this.fountain.y) < 160 + T.r || this.creatures.some(c => c.state !== 'inline' && dist(c.x, c.y, x, y) < 70)));
+        this.creatures.push(new Creature(type, x, y, r)); added++;
       }
     }
-    this.totalToRecruit = this.creatures.length;
+    this.nightTotal = this.creatures.filter(c => c.state !== 'inline').length; this.nightCount = 0;
+    this.totalToRecruit = this.nightTotal;
+    // a few more sprinklers each night (up to 5)
+    const extra = [{ x: 1200, y: 300 }, { x: 1200, y: 1330 }, { x: 700, y: 740 }];
+    while (this.sprinklers.length < Math.min(5, 1 + night) && extra.length) { const e = extra.shift(); this.sprinklers.push({ x: e.x, y: e.y, a: r.range(0, TAU), on: r.range(0, 5), period: 5 }); }
   }
   // --- helpers ---
   say(ent, text, life) { this.bubbles.push(new Bubble(ent, text, life)); if (this.bubbles.length > 24) this.bubbles.shift(); }
@@ -374,7 +395,7 @@ class Game {
   // --- rules ---
   recruit(p, c) {
     c.state = 'inline'; c.line = p; c.idx = p.line.length; p.line.push(c); c.slotLerp = 0; c.squash = 1; c.hop = 1; c.gagT = 0.01;
-    if (!c.wasRecruited) { c.wasRecruited = true; this.recruitCount++; }
+    if (!c.wasRecruited) { c.wasRecruited = true; this.recruitCount++; this.nightCount++; }
     this.recruited.add(c.type);
     Save.data.stickers[c.type] = (Save.data.stickers[c.type] || 0) + 1; Save.data.bestLine = Math.max(Save.data.bestLine, p.line.length); Save.write();
     Audio.boing(c.pitch); Audio.pop(c.pitch); Audio.sparkle(); setTimeout(() => Audio.groan(c.pitch, 0.5), 180);
@@ -386,12 +407,19 @@ class Game {
     this.shake(2);
     p.squash = 1; p.hop = 0.6;
     const n = p.line.length;
-    if (n === 5 || n === 10 || n === 20 || n === 30 || n === 40 || n === 50) {
-      this.zoomOut = Math.min(this.zoomOut + 1, 5); Audio.cheer(); this.shake(5);
-      this.float(p.x, p.y - 120, n + '!', 72, '#ffe66d');
-      for (const z of p.line) z.hop = 1;
-    }
-    if (this.recruitCount >= this.totalToRecruit && this.phase === 'play') this.startFinale(true);
+    if (n === 5 || n % 10 === 0) { this.float(p.x, p.y - 120, n + '!', 60, '#ffe66d'); Audio.cheer(); for (const z of p.line) z.hop = 1; }
+    const L = levelFor(this.paradeSize());
+    if (L > this.level) this.levelUp(L);
+    if (this.nightCount >= this.nightTotal && this.phase === 'play') this.startParty(true);
+  }
+  paradeSize() { return this.players.reduce((a, p) => a + p.line.length, 0); }
+  levelUp(L) {
+    this.level = L; this.zoomOut = Math.min(this.zoomOut + 1, 8); Audio.fanfare(); Audio.cheer(); this.shake(8);
+    for (const p of this.players) { p.hop = 1; p.squash = 1; p.levelFlash = 1.5; p.speed = (p.slot === 1 ? 250 : 228) * Math.min(1.3, 1 + 0.03 * (L - 1)); for (const z of p.line) z.hop = 1;
+      this.particles.burst(p.x, p.y - 40, 40, { color: ['#ffe66d', '#fff', '#9dff5a', '#ff9ff3'], speed: 300, up: 260, shape: 'confetti', size: 12, life: 1.4 }); }
+    const p = this.players[0]; this.float(p.x, p.y - 150, '⬆ LEVEL ' + L + '!', 70, '#ffe66d');
+    if (hatTier(L) > hatTier(L - 1)) setTimeout(() => this.float(p.x, p.y - 150, ['🎉 NEW HAT!', '👑 CROWN!', '👑 ROYAL CROWN!', '🌟 MEGA CROWN!'][hatTier(L)], 50, '#ff9ff3'), 900);
+    Save.data.bestLevel = Math.max(Save.data.bestLevel || 0, L); Save.write();
   }
   tumbleOff(p, n) {
     const fell = p.line.splice(Math.max(0, p.line.length - n), n);
@@ -412,7 +440,7 @@ class Game {
     p.line.forEach((c, i) => { setTimeout(() => { Audio.groan(c.pitch, 0.4); }, 70 + i * 55); c.gagDelay = 0.07 + i * 0.055; });
     // lure: sleepers nearby turn toward you and drift closer
     for (const c of this.creatures) if ((c.state === 'sleep' || c.state === 'giggle') && dist(c.x, c.y, p.x, p.y) < 320) { c.wake = 1.6; c.lureX = p.x; c.lureY = p.y; this.say(c, '❗', 0.8); }
-    if (this.phase === 'finale') { this.firework(p.x + Rnd.range(-300, 300), p.y - Rnd.range(150, 350)); }
+    if (this.phase === 'party') { this.firework(p.x + Rnd.range(-300, 300), p.y - Rnd.range(150, 350)); }
   }
   gagOne(c) { c.hop = 1; c.squash = 1; c.gagT = 0.01; Audio.boing(c.pitch); setTimeout(() => Audio.groan(c.pitch, 0.4), 120); this.say(c, Rnd.pick(['🧟', '🎶', '💚', '😜', '🤪']), 0.9); this.particles.burst(c.x, c.y - 20, 6, { color: ['#9dff5a', '#fff'], speed: 120 }); }
   firework(x, y) {
@@ -421,14 +449,22 @@ class Game {
     this.particles.burst(x, y, 16, { color: '#fff', speed: 160, up: 0, g: 120, life: 0.9, size: 3 });
     Audio.pop(Rnd.range(0.5, 1.2)); Audio.noise({ dur: 0.3, vol: 0.12, filt: 700 });
   }
-  startFinale(early) {
-    this.phase = 'finale'; this.finaleT = 0; Audio.setMusic('party'); Audio.fanfare(); this.shake(10);
-    const frac = this.recruitCount / this.totalToRecruit;
+  startParty(early) {
+    this.phase = 'party'; this.partyT = 0; this.early = early; Audio.setMusic('party'); Audio.fanfare(); this.shake(10);
+    const frac = this.nightTotal ? this.nightCount / this.nightTotal : 1;
     this.stars = frac >= 0.999 ? 3 : frac >= 0.6 ? 2 : 1;
-    const key = 'town1'; Save.data.stars[key] = Math.max(Save.data.stars[key] || 0, this.stars); Save.write();
-    for (const p of this.players) { p.target = null; for (const z of p.line) z.hop = 1; }
-    for (const c of this.creatures) if (c.state === 'dazed' || c.state === 'giggle' || c.state === 'flee') { c.state = c.type && TYPES[c.type].shy ? 'shy' : 'sleep'; }
-    this.early = early;
+    Save.data.stars['night' + this.night] = Math.max(Save.data.stars['night' + this.night] || 0, this.stars);
+    Save.data.bestNight = Math.max(Save.data.bestNight || 0, this.night); Save.write();
+    for (const p of this.players) for (const z of p.line) z.hop = 1;
+    this.float(this.players[0].x, this.players[0].y - 160, early ? '🏆 WHOLE TOWN!' : '🌅 SUNRISE PARTY!', 60, '#ffe66d');
+  }
+  nextNight() {
+    this.night++; this.phase = 'play'; this.left = LEVEL_SECONDS; this.roosterDone = false; this.whaleShown = false; this.partyT = 0;
+    this.spawnCreatures(); Audio.setMusic('night'); Audio.whistle(); this.shake(4);
+    this.float(this.players[0].x, this.players[0].y - 160, '🌙 NIGHT ' + this.night + '!', 72, '#9bf6ff');
+    if (this.night === 2) setTimeout(() => this.float(this.players[0].x, this.players[0].y - 110, '🐷 🦖 new friends!', 44, '#fff'), 1200);
+    if (this.night === 3) setTimeout(() => this.float(this.players[0].x, this.players[0].y - 110, '🤖 robots!', 44, '#fff'), 1200);
+    if (this.night === 4) setTimeout(() => this.float(this.players[0].x, this.players[0].y - 110, '👽 aliens!', 44, '#fff'), 1200);
   }
 
   // --- update ---
@@ -437,9 +473,10 @@ class Game {
     if (this.phase === 'play') {
       this.left -= dt; Audio.setMusic('night');
       if (this.left <= 15 && !this.roosterDone) { this.roosterDone = true; Audio.rooster(); this.float(this.cam.x, this.cam.y - 200, '🐓', 80); }
-      if (this.left <= 0) { this.left = 0; this.startFinale(false); }
+      if (this.left <= 0) { this.left = 0; this.startParty(false); }
       if (this.left < 50 && !this.whaleShown) { this.whaleShown = true; const w = this.creatures.find(c => c.type === 'whale'); if (w && w.state === 'hiding') { w.state = 'sleep'; w.hop = 1; Audio.splash(); Audio.whistle(); this.particles.burst(w.x, w.y - 30, 30, { color: ['#48cae4', '#fff'], speed: 220, up: 260 }); this.say(w, '🐳', 2); } }
-    } else { this.finaleT += dt; this.fireworkT -= dt; const count = this.players.reduce((a, p) => a + p.line.length, 0);
+    } else { this.partyT += dt; this.fireworkT -= dt; const count = this.paradeSize();
+      if (this.partyT >= PARTY_SECONDS) { this.nextNight(); }
       if (this.fireworkT <= 0) { this.fireworkT = clamp(1.6 - count * 0.03, 0.18, 1.6); this.firework(this.cam.x + Rnd.range(-W / 2.2, W / 2.2) / this.cam.zoom, this.cam.y + Rnd.range(-H / 2.5, 0) / this.cam.zoom); }
       if (count >= 8 && Rnd.chance(dt * 1.5)) this.particles.burst(this.cam.x + Rnd.range(-W / 2, W / 2) / this.cam.zoom, this.cam.y - H / 2 / this.cam.zoom, 6, { color: ['#ff6b6b', '#ffe66d', '#4dabf7', '#b197fc', '#63e6be'], shape: 'confetti', speed: 60, up: -40, g: 60, life: 4, size: 12 }); }
     for (const p of this.players) this.updatePlayer(p, dt);
@@ -462,12 +499,12 @@ class Game {
     if (mag > 0) p.target = null;
     if (p.target) { const dx = p.target.x - p.x, dy = p.target.y - p.y, d = Math.hypot(dx, dy); if (d < 10) p.target = null; else { mx = dx / d; my = dy / d; mag = clamp(d / 60, 0.35, 1); } }
     // magnetism: curve toward a nearby catchable creature when moving
-    if (mag > 0 && this.phase === 'play') {
+    if (mag > 0) {
       let best = null, bd = 95;
       for (const c of this.creatures) if (c.state === 'sleep' || c.state === 'giggle' || (c.state === 'dazed' && c.timer <= 0)) { const d = dist(c.x, c.y, p.x, p.y); if (d < bd) { bd = d; best = c; } }
       if (best) { const dx = best.x - p.x, dy = best.y - p.y, d = Math.hypot(dx, dy) || 1; mx = lerp(mx, dx / d, 0.55); my = lerp(my, dy / d, 0.55); }
     }
-    const sp = p.speed * (p.boost > 0 ? 1.4 : 1) * (this.phase === 'finale' ? 0.85 : 1);
+    const sp = p.speed * (p.boost > 0 ? 1.4 : 1); p.levelFlash = Math.max(0, (p.levelFlash || 0) - dt);
     const tvx = mx * sp * mag, tvy = my * sp * mag;
     p.vx = lerp(p.vx, tvx, 1 - Math.pow(0.001, dt)); p.vy = lerp(p.vy, tvy, 1 - Math.pow(0.001, dt));
     p.x += p.vx * dt; p.y += p.vy * dt; if (Math.abs(p.vx) > 20) p.face = p.vx > 0 ? 1 : -1;
@@ -482,7 +519,7 @@ class Game {
       c.dance = p.dance; c.danceT = p.danceT - i * 0.08;
     });
     // catching
-    if (this.phase === 'play') for (const c of this.creatures) {
+    for (const c of this.creatures) {
       if (c.state === 'inline' || c.state === 'hiding') continue;
       if (c.state === 'dazed' && c.timer > 0) continue;
       if (c.state === 'flee') continue;
@@ -503,7 +540,7 @@ class Game {
         c.zombie = Math.max(0, c.zombie - dt);
         let near = null, nd = 170;
         for (const p of this.players) { const d = dist(c.x, c.y, p.x, p.y); if (d < nd) { nd = d; near = p; } }
-        if (near && this.phase === 'play') { c.state = 'flee'; c.timer = Math.max(0.6, 1.8 - c.fleeCount * 0.3); c.fleeCount++; c.fleeFrom = near; this.say(c, Rnd.pick(['😆', '🤭', '😜']), 0.9); if (Rnd.chance(0.5)) Audio.voice({ type: 'sine', f0: 700 * c.pitch / 1.5, f1: 1200 * c.pitch / 1.5, dur: 0.15, vol: 0.12, filt: 5000 }); }
+        if (near) { c.state = 'flee'; c.timer = Math.max(0.6, 1.8 - c.fleeCount * 0.3); c.fleeCount++; c.fleeFrom = near; this.say(c, Rnd.pick(['😆', '🤭', '😜']), 0.9); if (Rnd.chance(0.5)) Audio.voice({ type: 'sine', f0: 700 * c.pitch / 1.5, f1: 1200 * c.pitch / 1.5, dur: 0.15, vol: 0.12, filt: 5000 }); }
         else if (Rnd.chance(dt * 0.4)) { c.vx = Rnd.range(-40, 40); c.vy = Rnd.range(-40, 40); }
         c.x += c.vx * dt; c.y += c.vy * dt; c.vx *= 0.96; c.vy *= 0.96; if (Math.abs(c.vx) > 5) c.face = c.vx > 0 ? 1 : -1; break;
       }
@@ -527,7 +564,7 @@ class Game {
   }
   updateSprinkler(s, dt) {
     s.on += dt; const cycle = s.on % s.period; s.active = cycle < 3; s.a += dt * 1.1;
-    if (!s.active || this.phase !== 'play') return;
+    if (!s.active) return;
     for (const p of this.players) {
       if (p.line.length < 1 || s.hitCd > 0) continue;
       // water arc: radius 70..190, half-angle 0.45
@@ -542,7 +579,7 @@ class Game {
   updateCamera(dt) {
     const ps = this.players; let cx = 0, cy = 0; for (const p of ps) { cx += p.x; cy += p.y; } cx /= ps.length; cy /= ps.length;
     const small = clamp(Math.min(W, H) / 760, 0.55, 1); // phones: show less world so characters stay big
-    const viewMin = (820 + this.zoomOut * 90 + (this.phase === 'finale' ? 250 : 0)) * small;
+    const viewMin = (820 + this.zoomOut * 80 + (this.phase === 'party' ? 200 : 0)) * small;
     let zoom = Math.min(W, H) / viewMin;
     if (ps.length === 2) { const dx = Math.abs(ps[0].x - ps[1].x) + 320, dy = Math.abs(ps[0].y - ps[1].y) + 320; zoom = Math.min(zoom, W / dx, H / dy); }
     zoom = Math.max(zoom, Math.min(W / WORLD.w, H / WORLD.h) * 0.98);
@@ -587,11 +624,11 @@ const Draw = {
     // sprinklers
     for (const s of g.sprinklers) {
       c.fillStyle = '#2b2d42'; this.ellipse(c, s.x, s.y + 6, 14, 8); c.fill(); c.fillStyle = '#ef233c'; c.fillRect(s.x - 5, s.y - 14, 10, 20);
-      if (s.active && g.phase === 'play') {
+      if (s.active) {
         c.save(); c.globalAlpha = 0.55; c.fillStyle = '#90e0ef'; c.beginPath(); c.moveTo(s.x, s.y); c.arc(s.x, s.y, 190, s.a - 0.45, s.a + 0.45); c.closePath(); c.fill();
         c.fillStyle = '#fff'; for (let i = 0; i < 14; i++) { const a = s.a + Rnd.range(-0.42, 0.42), d = Rnd.range(60, 190); c.beginPath(); c.arc(s.x + Math.cos(a) * d, s.y + Math.sin(a) * d, 4, 0, TAU); c.fill(); }
         c.restore();
-      } else if (g.phase === 'play') { // telegraph: little drip
+      } else { // telegraph: little drip
         c.fillStyle = '#90e0ef'; c.beginPath(); c.arc(s.x + Math.cos(s.a) * 22, s.y + Math.sin(s.a) * 22, 4 + Math.sin(g.time * 8) * 2, 0, TAU); c.fill(); }
     }
   },
@@ -665,20 +702,25 @@ const Draw = {
     const legT = Math.sin(t * 7), moving = isP ? Math.hypot(e.vx, e.vy) > 15 : (dancing || e.state === 'flee' || Math.hypot(e.vx || 0, e.vy || 0) > 5);
     const legSwing = moving ? legT * 7 : 0;
     const mood = isP ? 'lead' : e.state === 'inline' ? 'zombie' : e.state === 'sleep' || e.state === 'hiding' ? 'sleep' : e.state === 'dazed' ? 'dazed' : e.state === 'giggle' ? 'giggle' : 'happy';
-    if (type === 'cow' || ((type === 'dog' || type === 'cat') && z < 0.5)) {
+    if (type === 'cow' || type === 'pig' || type === 'dino' || ((type === 'dog' || type === 'cat') && z < 0.5)) {
       // quadruped
-      const bw = r * 1.5, bh = r * 0.9; const col = type === 'cow' ? this.mixColor('#f8f9fa', '#9dff5a', z) : type === 'dog' ? this.mixColor('#d4a373', '#7ed957', z) : this.mixColor(e.shirt, '#7ed957', z);
+      const bw = r * 1.5, bh = r * 0.9; const col = type === 'cow' ? this.mixColor('#f8f9fa', '#9dff5a', z) : type === 'pig' ? this.mixColor('#ffafcc', '#9dff5a', z) : type === 'dino' ? this.mixColor('#06d6a0', '#9dff5a', z) : type === 'dog' ? this.mixColor('#d4a373', '#7ed957', z) : this.mixColor(e.shirt, '#7ed957', z);
       c.fillStyle = col; for (const lx of [-bw * 0.6, bw * 0.5]) { c.fillRect(lx - 5 + legSwing * 0.3, bh * 0.4, 10, r * 0.6); c.fillRect(lx + 7 - legSwing * 0.3, bh * 0.4, 10, r * 0.6); }
       this.ellipse(c, 0, 0, bw, bh); c.fill(); c.stroke();
       if (type === 'cow') { c.fillStyle = this.mixColor('#1b2430', '#2f6b1f', z); this.ellipse(c, -bw * 0.3, -bh * 0.2, bw * 0.25, bh * 0.35); c.fill(); this.ellipse(c, bw * 0.2, bh * 0.3, bw * 0.2, bh * 0.25); c.fill(); c.fillStyle = '#ffc0cb'; this.ellipse(c, -bw * 0.1, bh * 0.75, bw * 0.3, bh * 0.25); c.fill(); }
       if (type === 'dog') { c.fillStyle = col; c.beginPath(); c.moveTo(-bw * 0.9, -bh * 0.3); c.lineTo(-bw * 1.3, -bh * 1.1 + Math.sin(t * 12) * 6); c.lineTo(-bw * 0.8, -bh * 0.1); c.fill(); c.stroke(); }
       if (type === 'cat') { c.strokeStyle = '#1b2430'; c.lineWidth = 5; c.beginPath(); c.moveTo(-bw * 0.9, 0); c.quadraticCurveTo(-bw * 1.4, -bh * 1.2, -bw * 1.1 + Math.sin(t * 3) * 6, -bh * 1.6); c.stroke(); this.outline(c); }
+      if (type === 'pig') { c.strokeStyle = '#1b2430'; c.lineWidth = 4; c.beginPath(); c.moveTo(-bw * 0.95, -bh * 0.2); c.quadraticCurveTo(-bw * 1.2, -bh * 0.8, -bw * 1.05, -bh * 0.9 + Math.sin(t * 10) * 3); c.quadraticCurveTo(-bw * 1.25, -bh * 0.4, -bw * 1.1, -bh * 0.3); c.stroke(); this.outline(c); }
+      if (type === 'dino') { c.fillStyle = col; c.beginPath(); c.moveTo(-bw * 0.9, -bh * 0.2); c.lineTo(-bw * 1.9, -bh * 0.1 + Math.sin(t * 4) * 6); c.lineTo(-bw * 0.9, bh * 0.4); c.fill(); c.stroke();
+        c.fillStyle = '#ffd166'; for (let i = -2; i <= 2; i++) { c.beginPath(); c.moveTo(i * bw * 0.3 - bw * 0.12, -bh * 0.85); c.lineTo(i * bw * 0.3, -bh * 1.35); c.lineTo(i * bw * 0.3 + bw * 0.12, -bh * 0.85); c.fill(); c.stroke(); } }
       // head at the front
       const hr = r * 0.75, hx = bw * 0.75, hy = -bh * 0.75;
       c.fillStyle = col; c.beginPath(); c.arc(hx, hy, hr, 0, TAU); c.fill(); c.stroke();
       if (type === 'cow') { c.fillStyle = '#f1c27d'; for (const s of [-1, 1]) { c.beginPath(); c.moveTo(hx + s * hr * 0.5, hy - hr * 0.8); c.lineTo(hx + s * hr * 0.9, hy - hr * 1.6); c.lineTo(hx + s * hr * 0.2, hy - hr * 0.9); c.fill(); c.stroke(); } c.fillStyle = '#ffc0cb'; this.ellipse(c, hx + hr * 0.4, hy + hr * 0.45, hr * 0.55, hr * 0.4); c.fill(); c.stroke(); }
       if (type === 'dog') { c.fillStyle = this.mixColor('#8b5a2b', '#4f9a2f', z); this.ellipse(c, hx - hr * 0.7, hy - hr * 0.3, hr * 0.3, hr * 0.6); c.fill(); c.stroke(); c.fillStyle = '#1b2430'; this.ellipse(c, hx + hr * 0.8, hy + hr * 0.3, hr * 0.3, hr * 0.22); c.fill(); }
       if (type === 'cat') { c.fillStyle = col; for (const s of [-0.6, 0.4]) { c.beginPath(); c.moveTo(hx + s * hr, hy - hr * 0.6); c.lineTo(hx + s * hr + hr * 0.1, hy - hr * 1.5); c.lineTo(hx + s * hr + hr * 0.6, hy - hr * 0.7); c.fill(); c.stroke(); } }
+      if (type === 'pig') { c.fillStyle = '#ff8fab'; this.ellipse(c, hx + hr * 0.55, hy + hr * 0.35, hr * 0.42, hr * 0.3); c.fill(); c.stroke(); c.fillStyle = '#1b2430'; for (const s of [-1, 1]) { this.ellipse(c, hx + hr * 0.55 + s * hr * 0.16, hy + hr * 0.35, hr * 0.07, hr * 0.1); c.fill(); } c.fillStyle = col; for (const s of [-0.7, 0.3]) { c.beginPath(); c.moveTo(hx + s * hr, hy - hr * 0.6); c.lineTo(hx + s * hr + hr * 0.15, hy - hr * 1.35); c.lineTo(hx + s * hr + hr * 0.6, hy - hr * 0.7); c.fill(); c.stroke(); } }
+      if (type === 'dino') { c.fillStyle = col; this.ellipse(c, hx + hr * 0.5, hy + hr * 0.3, hr * 0.7, hr * 0.45); c.fill(); c.stroke(); c.fillStyle = '#fff'; for (let i = 0; i < 3; i++) { c.beginPath(); c.moveTo(hx + hr * 0.2 + i * hr * 0.3, hy + hr * 0.5); c.lineTo(hx + hr * 0.3 + i * hr * 0.3, hy + hr * 0.78); c.lineTo(hx + hr * 0.4 + i * hr * 0.3, hy + hr * 0.5); c.fill(); } }
       this.face(c, hx, hy, hr, mood, 1, t);
     } else if (type === 'chicken') {
       const col = this.mixColor('#fff', '#9dff5a', z);
@@ -700,8 +742,8 @@ const Draw = {
       this.face(c, r * 0.7, -r * 0.2, r * 0.55, mood, 1, t);
     } else {
       // bipeds: kid, granny, jogger, mailman, player, zombie dog/cat on hind legs
-      const bodyCol = isP ? '#5f0f40' : type === 'jogger' ? '#06d6a0' : type === 'mailman' ? '#1d4ed8' : type === 'granny' ? '#d8b4fe' : type === 'dog' ? this.mixColor('#d4a373', '#7ed957', z) : type === 'cat' ? this.mixColor(e.shirt, '#7ed957', z) : this.mixColor(e.shirt, this.shade(e.shirt), z * 0.3);
-      const headCol = isP ? skin : (type === 'dog' || type === 'cat') ? bodyCol : skin;
+      const bodyCol = isP ? '#5f0f40' : type === 'jogger' ? '#06d6a0' : type === 'mailman' ? '#1d4ed8' : type === 'granny' ? '#d8b4fe' : type === 'robot' ? this.mixColor('#adb5bd', '#7ed957', z) : type === 'alien' ? this.mixColor('#b5e48c', '#7ed957', z) : type === 'dog' ? this.mixColor('#d4a373', '#7ed957', z) : type === 'cat' ? this.mixColor(e.shirt, '#7ed957', z) : this.mixColor(e.shirt, this.shade(e.shirt), z * 0.3);
+      const headCol = isP ? skin : (type === 'dog' || type === 'cat' || type === 'robot') ? bodyCol : type === 'alien' ? this.mixColor('#b5e48c', '#7ed957', z) : skin;
       // legs
       c.fillStyle = isP ? '#3a0ca3' : dark; c.fillRect(-r * 0.45 - 4 + legSwing * 0.5, r * 0.5, 9, r * 0.6 + Math.max(0, legSwing)); c.fillRect(r * 0.45 - 5 - legSwing * 0.5, r * 0.5, 9, r * 0.6 + Math.max(0, -legSwing));
       c.fillStyle = '#1b2430'; this.ellipse(c, -r * 0.45 + legSwing * 0.5, r * 1.1 + Math.max(0, legSwing), 8, 4); c.fill(); this.ellipse(c, r * 0.45 - legSwing * 0.5, r * 1.1 + Math.max(0, -legSwing), 8, 4); c.fill();
@@ -723,16 +765,26 @@ const Draw = {
       if (isP) { c.fillStyle = e.skin.hat; c.font = `bold ${r * 0.9}px sans-serif`; c.textAlign = 'center'; c.fillText('Z', 0, r * 0.35); }
       // head
       const hr = r * 0.85, hy = -r * 1.15;
-      c.fillStyle = headCol; c.beginPath(); c.arc(0, hy, hr, 0, TAU); c.fill(); c.stroke();
+      if (type === 'robot') { c.fillStyle = headCol; this.rrect(c, -hr, hy - hr, hr * 2, hr * 2, hr * 0.25); c.fill(); c.stroke(); c.strokeStyle = '#1b2430'; c.lineWidth = 3; c.beginPath(); c.moveTo(0, hy - hr); c.lineTo(0, hy - hr * 1.5); c.stroke(); c.fillStyle = '#ef233c'; c.beginPath(); c.arc(0, hy - hr * 1.6, hr * 0.18 + Math.max(0, Math.sin(t * 6)) * 2, 0, TAU); c.fill(); c.fillStyle = '#ffd166'; c.fillRect(-r * 0.4, -r * 0.3, r * 0.25, r * 0.25); c.fillStyle = '#4dabf7'; c.fillRect(r * 0.1, -r * 0.3, r * 0.25, r * 0.25); }
+      else if (type === 'alien') { c.fillStyle = headCol; this.ellipse(c, 0, hy - hr * 0.1, hr * 1.15, hr * 1.1); c.fill(); c.stroke(); c.strokeStyle = '#1b2430'; c.lineWidth = 3; for (const s of [-1, 1]) { c.beginPath(); c.moveTo(s * hr * 0.5, hy - hr * 1.1); c.lineTo(s * hr * 0.8, hy - hr * 1.7); c.stroke(); c.fillStyle = '#ff9ff3'; c.beginPath(); c.arc(s * hr * 0.8, hy - hr * 1.75, hr * 0.15, 0, TAU); c.fill(); } }
+      else { c.fillStyle = headCol; c.beginPath(); c.arc(0, hy, hr, 0, TAU); c.fill(); c.stroke(); }
+      if (type === 'alien') { c.fillStyle = '#fff'; c.beginPath(); c.arc(0, hy - hr * 0.45, hr * 0.17, 0, TAU); c.fill(); c.stroke(); c.fillStyle = '#1b2430'; c.beginPath(); c.arc(0, hy - hr * 0.45, hr * 0.08, 0, TAU); c.fill(); } // third eye
       if (type === 'granny') { c.fillStyle = '#e9ecef'; c.beginPath(); c.arc(0, hy - hr * 0.9, hr * 0.5, 0, TAU); c.fill(); c.stroke(); c.lineWidth = 2; for (const s of [-1, 1]) { c.beginPath(); c.arc(s * hr * 0.34, hy - hr * 0.1, hr * 0.28, 0, TAU); c.stroke(); } c.beginPath(); c.moveTo(-hr * 0.06, hy - hr * 0.1); c.lineTo(hr * 0.06, hy - hr * 0.1); c.stroke(); this.outline(c); }
       if (type === 'kid') { c.fillStyle = e.hair || (e.hair = Rnd.pick(['#2b2d42', '#7f5539', '#ffb703', '#d62828', '#590d22'])); c.beginPath(); c.arc(0, hy - hr * 0.25, hr * 0.95, Math.PI, 0); c.fill(); c.stroke(); }
       if (type === 'jogger') { c.fillStyle = '#ef476f'; c.fillRect(-hr, hy - hr * 0.55, hr * 2, hr * 0.3); c.strokeRect(-hr, hy - hr * 0.55, hr * 2, hr * 0.3); }
       if (type === 'mailman') { c.fillStyle = '#1d4ed8'; c.beginPath(); c.arc(0, hy - hr * 0.35, hr * 0.95, Math.PI, 0); c.fill(); c.stroke(); c.fillRect(-hr * 0.2, hy - hr * 0.45, hr * 1.3, hr * 0.22); }
       if (type === 'dog') { c.fillStyle = this.mixColor('#8b5a2b', '#4f9a2f', z); for (const s of [-1, 1]) { this.ellipse(c, s * hr * 0.85, hy - hr * 0.1, hr * 0.28, hr * 0.6); c.fill(); c.stroke(); } c.fillStyle = '#1b2430'; this.ellipse(c, hr * 0.15, hy + hr * 0.5, hr * 0.28, hr * 0.2); c.fill(); }
       if (type === 'cat') { c.fillStyle = headCol; for (const s of [-1, 1]) { c.beginPath(); c.moveTo(s * hr * 0.3, hy - hr * 0.7); c.lineTo(s * hr * 0.75, hy - hr * 1.5); c.lineTo(s * hr * 0.95, hy - hr * 0.3); c.fill(); c.stroke(); } }
-      if (isP) { // party hat
-        c.fillStyle = e.skin.hat; c.beginPath(); c.moveTo(-hr * 0.55, hy - hr * 0.75); c.lineTo(0, hy - hr * 1.9); c.lineTo(hr * 0.55, hy - hr * 0.75); c.closePath(); c.fill(); c.stroke();
-        c.fillStyle = '#ffe66d'; c.beginPath(); c.arc(0, hy - hr * 1.9, hr * 0.2, 0, TAU); c.fill(); c.stroke();
+      if (isP) { // hat upgrades with zombie level: party hat -> crown -> royal crown -> mega crown
+        const tier = hatTier(g ? g.level : 1);
+        if (tier === 0) { c.fillStyle = e.skin.hat; c.beginPath(); c.moveTo(-hr * 0.55, hy - hr * 0.75); c.lineTo(0, hy - hr * 1.9); c.lineTo(hr * 0.55, hy - hr * 0.75); c.closePath(); c.fill(); c.stroke();
+          c.fillStyle = '#ffe66d'; c.beginPath(); c.arc(0, hy - hr * 1.9, hr * 0.2, 0, TAU); c.fill(); c.stroke(); }
+        else { const ch = hr * (0.7 + tier * 0.25), cw = hr * (0.8 + tier * 0.1), pts = 2 + tier;
+          c.fillStyle = tier === 3 ? '#ff9ff3' : '#ffd166'; c.beginPath(); c.moveTo(-cw, hy - hr * 0.7); for (let i = 0; i <= pts; i++) { const px = -cw + (i / pts) * cw * 2; c.lineTo(px - cw / pts, hy - hr * 0.7 - ch); c.lineTo(px, hy - hr * 0.7 - ch * 0.55); } c.lineTo(cw, hy - hr * 0.7); c.closePath(); c.fill(); c.stroke();
+          c.fillStyle = ['#ef233c', '#4dabf7', '#9dff5a'][tier - 1]; c.beginPath(); c.arc(0, hy - hr * 0.7 - ch * 0.45, hr * 0.16 + tier * 2, 0, TAU); c.fill(); c.stroke();
+          if (tier >= 2) for (const s of [-1, 1]) { c.fillStyle = '#fff'; c.beginPath(); c.arc(s * cw * 0.55, hy - hr * 0.7 - ch * 0.4, hr * 0.1, 0, TAU); c.fill(); }
+          if (tier === 3) { c.fillStyle = 'rgba(255,230,109,0.7)'; for (let i = 0; i < 5; i++) { const a = t * 3 + i * TAU / 5; c.beginPath(); c.arc(Math.cos(a) * hr * 1.6, hy - hr * 0.9 + Math.sin(a) * hr * 0.6, 3, 0, TAU); c.fill(); } } }
+        if (e.levelFlash > 0) { c.save(); c.globalAlpha = e.levelFlash * 0.5; c.fillStyle = '#ffe66d'; c.beginPath(); c.arc(0, -r * 0.3, r * 2.4 * (1.5 - e.levelFlash * 0.3), 0, TAU); c.fill(); c.restore(); }
         if (e.slot === 1) { c.fillStyle = '#fff'; for (let i = 0; i < 3; i++) { c.beginPath(); c.arc(-hr * 0.25 + i * hr * 0.25, hy - hr * 1.1 - i * hr * 0.15 + (i === 1 ? hr * 0.3 : 0), hr * 0.08, 0, TAU); c.fill(); } }
       }
       this.face(c, 0, hy, hr, mood, 1, t);
@@ -750,7 +802,7 @@ const Draw = {
   lighting(c, g) {
     const L = this.light; if (L.width !== CV.width || L.height !== CV.height) { L.width = CV.width; L.height = CV.height; }
     const lc = L.getContext('2d'); lc.setTransform(DPR, 0, 0, DPR, 0, 0); lc.globalCompositeOperation = 'source-over';
-    const frac = g.phase === 'finale' ? 0 : g.left / LEVEL_SECONDS; // 1 = deep night, 0 = sunrise
+    const frac = g.phase === 'party' ? 0 : g.left / LEVEL_SECONDS; // 1 = deep night, 0 = sunrise
     const night = Math.pow(frac, 0.7);
     const alpha = 0.58 * night; if (alpha < 0.02) { // dawn: warm wash
       lc.clearRect(0, 0, W, H); c.fillStyle = 'rgba(255,170,90,0.10)'; c.fillRect(0, 0, W, H); return; }
@@ -778,8 +830,8 @@ let fade = 0; // screen fade for transitions
 function go(state, arg) { fade = 1; setTimeout(() => setState(state, arg), 120); }
 
 // --- demo zombies bouncing on the title ---
-function makeDemoLine(n, y) { const r = makeRng(7); const g = { players: [], creatures: [], time: 0 }; const p = new Player(0, 0, y); p.dance = 1;
-  for (let i = 0; i < n; i++) { const c = new Creature(r.pick(['kid', 'cow', 'dog', 'chicken', 'granny', 'cat', 'mailman']), 0, y, r); c.state = 'inline'; c.zombie = 1; c.idx = i; p.line.push(c); }
+function makeDemoLine(n, y) { const r = makeRng(7); const p = new Player(0, 0, y); p.dance = 1;
+  for (let i = 0; i < n; i++) { const c = new Creature(r.pick(['kid', 'cow', 'dog', 'chicken', 'granny', 'cat', 'mailman', 'pig', 'dino', 'robot', 'alien']), 0, y, r); c.state = 'inline'; c.zombie = 1; c.idx = i; p.line.push(c); }
   return p; }
 
 const Title = {
@@ -812,7 +864,7 @@ const Title = {
     c.save(); c.translate(W / 2, H * 0.17); c.rotate(wob); Draw.bigText(c, 'ZOMBIE', 0, -36 * s, 92 * s, '#9dff5a'); Draw.bigText(c, 'CONGA', 0, 50 * s, 92 * s, '#ff9ff3'); c.restore();
     for (const b of this.buttons) Draw.button(c, b, this.hot === b);
     c.globalAlpha = 0.85; Draw.bigText(c, IS_TOUCH ? '👉 tap to walk  ·  🧟 groan button' : 'WASD / arrows to walk  ·  SPACE / ENTER to groan  ·  F full screen', W / 2, H - 28 * s, 18 * s, '#fff'); c.globalAlpha = 1;
-    const best = Save.data.bestLine; if (best) Draw.bigText(c, '🏆 ' + best, W - 20, 30 * s, 26 * s, '#ffe66d', '#1b2430', 'right');
+    const best = Save.data.bestLevel; if (best) Draw.bigText(c, '🏆 LEVEL ' + best + '  ·  🌙 NIGHT ' + (Save.data.bestNight || 1), W - 20, 30 * s, 22 * s, '#ffe66d', '#1b2430', 'right');
   },
 };
 
@@ -831,13 +883,8 @@ const Play = {
     if (Input.pressed.Escape) { go(Title); return; }
     if (pointer.clicked && hit(this.homeBtn, pointer.x, pointer.y)) { Audio.uiTick(); go(Title); return; }
     g.update(dt);
-    if (g.phase === 'finale') {
-      this.overlayT += dt;
-      if (this.overlayT > 2.2) { this.hot = this.buttons.find(b => hit(b, pointer.x, pointer.y)); if (pointer.clicked && this.hot) { Audio.uiTick(); this.hot.act(); return; }
-        if (Input.pressed.KeyR || Input.pressed.Digit1 || Input.pressed.Digit2) go(Play, g.players.length); if (Input.pressed.KeyB) go(Book, g.players.length); }
-    }
   },
-  pointerDown(x, y) { const g = this.g; this.layout(); if (hit(this.homeBtn, x, y)) return; if (g.phase === 'finale' && this.overlayT > 2.2 && this.buttons.some(b => hit(b, x, y))) return;
+  pointerDown(x, y) { const g = this.g; this.layout(); if (hit(this.homeBtn, x, y)) return;
     if (hit(this.groanBtn, x, y)) { g.groan(g.players[0]); this.groanPress = 1; return; } g.pointerDown(x, y); },
   pointerMove(x, y) { this.layout(); if (pointer.down && !hit(this.groanBtn, x, y)) this.g.pointerMove(x, y); },
   draw() {
@@ -864,7 +911,7 @@ const Play = {
     for (const f of g.floaters) { const k = f.t / 1.6; c.globalAlpha = k > 0.7 ? (1 - k) / 0.3 : 1; Draw.bigText(c, f.text, f.x, f.y - k * 60, f.size * (k < 0.2 ? ease.back(k / 0.2) : 1), f.color); } c.globalAlpha = 1;
     c.restore();
     this.hud(c, g, s);
-    if (g.phase === 'finale') this.finale(c, g, s);
+    if (g.phase === 'party') this.party(c, g, s);
   },
   hud(c, g, s) {
     // parade meter (top center)
@@ -872,7 +919,15 @@ const Play = {
     c.fillStyle = 'rgba(27,36,48,0.6)'; Draw.rrect(c, mx - 4, my - 4, mw + 8, mh + 8, mh); c.fill();
     const frac = g.recruitCount / g.totalToRecruit; c.fillStyle = '#9dff5a'; Draw.rrect(c, mx, my, Math.max(mh, mw * frac), mh, mh / 2); c.fill();
     c.fillStyle = 'rgba(255,255,255,0.35)'; Draw.rrect(c, mx + 6, my + 4, Math.max(mh, mw * frac) - 12, mh * 0.35, mh / 3); c.fill();
-    Draw.bigText(c, '🧟 ' + g.recruitCount, W / 2, my + mh / 2 + 1, 22 * s, '#fff');
+    Draw.bigText(c, '🧟 ' + g.nightCount + ' / ' + g.nightTotal, W / 2, my + mh / 2 + 1, 20 * s, '#fff');
+    Draw.bigText(c, '🌙 NIGHT ' + g.night, mx - 16 * s, my + mh / 2 + 1, 20 * s, '#9bf6ff', '#1b2430', 'right');
+    // zombie level badge + progress to next level
+    const L = g.level, size = g.paradeSize(), lo = L === 1 ? 0 : nextLevelAt(L - 1), hi = nextLevelAt(L), lp = clamp((size - lo) / (hi - lo), 0, 1);
+    const bw = 170 * s, bh = 24 * s, bx = W / 2 - bw / 2, by = my + mh + 12 * s + bh / 2, flash = Math.max(...g.players.map(p => p.levelFlash || 0));
+    c.save(); c.translate(bx, by); c.scale(1 + flash * 0.25, 1 + flash * 0.25);
+    c.fillStyle = 'rgba(27,36,48,0.6)'; Draw.rrect(c, -4, -bh / 2 - 4, bw + 8, bh + 8, bh); c.fill();
+    c.fillStyle = '#ffd166'; Draw.rrect(c, 0, -bh / 2, Math.max(bh, bw * lp), bh, bh / 2); c.fill();
+    Draw.bigText(c, '⬆ LV ' + L, bw / 2, 1, 18 * s, '#fff'); c.restore();
     // sunrise dial
     const dw = Math.min(W * 0.25, 240 * s), dx = W - dw - 24 * s, dy = 32 * s; const t = 1 - g.left / LEVEL_SECONDS;
     c.strokeStyle = 'rgba(27,36,48,0.6)'; c.lineWidth = 10 * s; c.lineCap = 'round'; c.beginPath(); c.moveTo(dx, dy); c.lineTo(dx + dw, dy); c.stroke();
@@ -889,15 +944,18 @@ const Play = {
     if (g.time < 6 && g.phase === 'play') { const a = g.time < 5 ? 1 : 6 - g.time; c.globalAlpha = a; Draw.bigText(c, IS_TOUCH ? '👉 tap a sleepy neighbor!' : '🧟 walk into sleepy neighbors!', W / 2, H - 40 * s, 26 * s, '#fff'); c.globalAlpha = 1; }
     if (g.players.length === 2 && g.time < 6) { c.globalAlpha = Math.min(1, 6 - g.time); Draw.bigText(c, 'P1 WASD + SPACE', 20 * s, H - 30 * s, 16 * s, '#9dff5a', '#1b2430', 'left'); Draw.bigText(c, 'P2 ARROWS + ENTER', W - 150 * s, H - 30 * s, 16 * s, '#5fd6c8', '#1b2430', 'right'); c.globalAlpha = 1; }
   },
-  finale(c, g, s) {
-    const t = this.overlayT; const count = g.players.reduce((a, p) => a + p.line.length, 0);
+  party(c, g, s) {
+    const t = g.partyT; const count = g.paradeSize();
     const k = Math.min(1, t / 0.6); c.globalAlpha = k;
-    Draw.bigText(c, count >= 20 ? '🎉 MEGA PARADE! 🎉' : count >= 10 ? '🎉 ZOMBIE PARTY! 🎉' : '🎶 CONGA TIME! 🎶', W / 2, H * 0.14 + Math.sin(t * 4) * 6, Math.min(64 * s, W / 12), '#ffe66d');
-    Draw.bigText(c, '🧟 ' + g.recruitCount + ' / ' + g.totalToRecruit, W / 2, H * 0.14 + 60 * s, 30 * s, '#fff');
-    // stars pop in
+    Draw.bigText(c, count >= 40 ? '🎉 MEGA PARADE! 🎉' : count >= 15 ? '🎉 ZOMBIE PARTY! 🎉' : '🎶 CONGA TIME! 🎶', W / 2, H * 0.14 + Math.sin(t * 4) * 6, Math.min(56 * s, W / 12), '#ffe66d');
+    Draw.bigText(c, '🌙 NIGHT ' + g.night + ' DONE  ·  parade ' + count, W / 2, H * 0.14 + 54 * s, 26 * s, '#fff');
     for (let i = 0; i < 3; i++) { const st = clamp((t - 0.8 - i * 0.4) / 0.4, 0, 1); if (st <= 0) continue; const sz = 56 * s * ease.back(st); c.font = `${sz}px sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.globalAlpha = i < g.stars ? 1 : 0.25; c.fillText(i < g.stars ? '⭐' : '☆', W / 2 + (i - 1) * 80 * s, H * 0.3); }
     c.globalAlpha = 1;
-    if (t > 2.2) { for (const b of this.buttons) Draw.button(c, b, this.hot === b); Draw.bigText(c, IS_TOUCH ? '👆 tap your zombies  ·  🧟 button = new dance!' : 'SPACE = new dance + fireworks  ·  R = again', W / 2, H * 0.78 + 80 * s, 18 * s, '#fff'); }
+    // countdown to the next night
+    const rem = Math.max(0, PARTY_SECONDS - t); const pk = 1 - rem / PARTY_SECONDS;
+    c.strokeStyle = 'rgba(27,36,48,0.6)'; c.lineWidth = 14 * s; c.lineCap = 'round'; c.beginPath(); c.moveTo(W / 2 - 150 * s, H * 0.86); c.lineTo(W / 2 + 150 * s, H * 0.86); c.stroke();
+    c.strokeStyle = '#9bf6ff'; c.beginPath(); c.moveTo(W / 2 - 150 * s, H * 0.86); c.lineTo(W / 2 - 150 * s + 300 * s * pk, H * 0.86); c.stroke();
+    Draw.bigText(c, '🌙 NIGHT ' + (g.night + 1) + ' in ' + Math.ceil(rem) + '…  keep collecting!', W / 2, H * 0.86 - 34 * s, 22 * s, '#fff');
   },
 };
 
@@ -918,7 +976,7 @@ const Book = {
       if (got) Draw.character(c, cr, null); else { c.globalAlpha = 0.35; if ('filter' in c) c.filter = 'grayscale(1) brightness(0.25)'; Draw.character(c, cr, null); if ('filter' in c) c.filter = 'none'; c.globalAlpha = 1; }
       c.restore();
       Draw.bigText(c, got ? TYPES[k].name : '???', x, y - ch / 2 + 26 * s, 18 * s, got ? '#fff' : 'rgba(255,255,255,0.5)');
-      if (got) Draw.bigText(c, '×' + got, x + cw / 2 - 30 * s, y - ch / 2 + 28 * s, 18 * s, '#ffe66d');
+      if (got) Draw.bigText(c, '×' + got, x + cw / 2 - 26 * s, y + ch / 2 - 24 * s, 18 * s, '#ffe66d');
       if (TYPES[k].rare && got) { c.font = `${22 * s}px sans-serif`; c.textAlign = 'center'; c.fillText('⭐', x - cw / 2 + 28 * s, y - ch / 2 + 28 * s); }
     });
     Draw.button(c, this.back, this.hot);
